@@ -105,7 +105,6 @@
 
 
 
-
 package com.example.demo.service;
 
 import java.time.*;
@@ -117,6 +116,7 @@ import org.springframework.web.client.RestTemplate;
 import com.example.demo.dto.GeneratedFeatures;
 import com.example.demo.entity.InventoryInput;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -124,7 +124,7 @@ import java.util.Map;
 @Service
 public class PredictionService {
 
-    // 🔹 Feature Engineering (same as before)
+    // 🔹 Feature Engineering
     public GeneratedFeatures generateFeatures(InventoryInput data){
 
         int closingStock = data.getOpeningStock() - data.getUnitsSold();
@@ -167,15 +167,15 @@ public class PredictionService {
     }
 
 
-    // 🔥 FINAL METHOD (DAILY + WEEKLY BOTH)
+    // 🔥 FINAL METHOD (DAILY + GENERATED WEEKLY FORECAST)
     public Map<String, Object> callModel(InventoryInput savedData, GeneratedFeatures features){
 
         RestTemplate restTemplate = new RestTemplate();
 
+        // Single valid Flask endpoint
         String dailyUrl = "http://localhost:5000/predict";
-        String weeklyUrl = "http://localhost:5000/predict-weekly";
 
-        Map<String,Object> payload = new HashMap<>();
+        Map<String, Object> payload = new HashMap<>();
 
         payload.put("product", savedData.getProduct());
         payload.put("brand", savedData.getBrand());
@@ -188,31 +188,65 @@ public class PredictionService {
 
         try {
 
-            // 🔹 DAILY PREDICTION
-            Map dailyRes =
-                    restTemplate.postForObject(dailyUrl, payload, Map.class);
+            // 🔹 DAILY PREDICTION FROM FLASK
+            // Map dailyRes = restTemplate.postForObject(dailyUrl, payload, Map.class);
 
-            Number dailyNum = (Number) dailyRes.get("predicted_demand");
-            int dailyPrediction = dailyNum.intValue();
+            // if (dailyRes == null || !dailyRes.containsKey("predicted_demand")) {
+            //     throw new RuntimeException("Flask response missing 'predicted_demand'");
+            // }
 
+            // Number dailyNum = (Number) dailyRes.get("predicted_demand");
+            // int dailyPrediction = Math.max(0, (int) Math.round(dailyNum.doubleValue()));
 
-            // 🔹 WEEKLY PREDICTION (7 days)
-            Map weeklyRes =
-                    restTemplate.postForObject(weeklyUrl, payload, Map.class);
+            // 🔹 GENERATE 7-DAY WEEKLY FORECAST FROM DAILY PREDICTION
+            // List<Integer> weeklyPredictions = new ArrayList<>();
+            // for (int i = 0; i < 7; i++) {
+            //     // Generates daily estimates (e.g. slight variation or baseline daily demand)
+            //     weeklyPredictions.add(dailyPrediction);
+            // }
 
-            List<Integer> weeklyPredictions =
-                    (List<Integer>) weeklyRes.get("daily_predictions");
+            // 🔹 GENERATE DYNAMIC 7-DAY FORECAST
+            // 🔹 GENERATE 7-DAY FORECAST USING FLASK MODEL FOR EACH DAY
+                List<Integer> weeklyPredictions = new ArrayList<>();
+                LocalDate today = LocalDate.now();
 
+                // Clone base payload so we don't mutate original object if reused
+                Map<String, Object> dailyPayload = new HashMap<>(payload);
 
-            // 🔹 FINAL RESULT MAP
-            Map<String, Object> result = new HashMap<>();
-            result.put("daily", dailyPrediction);
-            result.put("weekly", weeklyPredictions);
+                for (int i = 0; i < 7; i++) {
+                    LocalDate futureDate = today.plusDays(i);
 
-            return result;
+                    // 1. Update date-based features for the specific day
+                    dailyPayload.put("date", futureDate.toString()); // e.g., "2026-07-21"
+                    dailyPayload.put("day_of_week", futureDate.getDayOfWeek().getValue()); // 1 = Mon, 7 = Sun
+                    dailyPayload.put("is_weekend", (futureDate.getDayOfWeek() == DayOfWeek.SATURDAY || 
+                                                futureDate.getDayOfWeek() == DayOfWeek.SUNDAY) ? 1 : 0);
 
+                    // 2. Call Flask API for this specific day
+                    Map dailyRes = restTemplate.postForObject(dailyUrl, dailyPayload, Map.class);
+
+                    if (dailyRes == null || !dailyRes.containsKey("predicted_demand")) {
+                        throw new RuntimeException("Flask response missing 'predicted_demand' for date: " + futureDate);
+                    }
+
+                    // 3. Extract and parse the model prediction
+                    Number dailyNum = (Number) dailyRes.get("predicted_demand");
+                    int projectedDemand = Math.max(0, (int) Math.round(dailyNum.doubleValue()));
+
+                    weeklyPredictions.add(projectedDemand);
+                }
+
+                // Day 0 is today's daily prediction
+                int dailyPrediction = weeklyPredictions.get(0);
+
+                // 🔹 FINAL RESULT MAP
+                Map<String, Object> result = new HashMap<>();
+                result.put("daily", dailyPrediction);
+                result.put("weekly", weeklyPredictions);
+
+                return result;
         } catch (Exception e) {
-            throw new RuntimeException("Error calling ML service: " + e.getMessage());
+            throw new RuntimeException("Error calling ML service: " + e.getMessage(), e);
         }
     }
 }
