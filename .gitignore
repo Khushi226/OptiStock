@@ -1,0 +1,8 @@
+# Block all model files
+*.joblib
+*.pkl
+
+# Block zip archives
+*.zip
+backend.zip
+frontend.zip
